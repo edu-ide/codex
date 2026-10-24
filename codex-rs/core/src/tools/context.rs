@@ -17,6 +17,8 @@ use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::function_call_output_content_items_to_text;
 use codex_tools::LoadableToolSpec;
 use codex_tools::ToolName;
+use codex_tools::ToolResultCompleteness;
+use codex_tools::ToolResultSnapshot;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::formatted_truncate_text;
@@ -80,6 +82,30 @@ pub struct McpToolOutput {
 }
 
 impl ToolOutput for McpToolOutput {
+    fn raw_text_snapshot(&self) -> Option<ToolResultSnapshot> {
+        let payload = self.result.as_function_call_output_payload();
+        Some(ToolResultSnapshot::complete(
+            payload.body.to_text()?,
+            !self.result.success(),
+        ))
+    }
+
+    fn response_with_replacement(
+        &self,
+        call_id: &str,
+        _payload: &ToolPayload,
+        text: &str,
+    ) -> Option<ResponseInputItem> {
+        let mut output = self.result.as_function_call_output_payload();
+        replace_body_text(&mut output.body, text);
+        Some(ResponseInputItem::FunctionCallOutput {
+            call_id: call_id.to_string(),
+            // ModelTextReplacement has already bounded this body. Reapplying the raw-output
+            // budget can remove retrieval handles from the processor's replacement.
+            output: self.format_response_payload(output),
+        })
+    }
+
     fn log_preview(&self) -> String {
         let payload = self.response_payload();
         let preview = payload.body.to_text().unwrap_or_else(|| {
@@ -104,6 +130,34 @@ impl ToolOutput for McpToolOutput {
         self.result.code_mode_result(payload)
     }
 
+    fn code_mode_result_with_replacement(
+        &self,
+        payload: &ToolPayload,
+        text: &str,
+    ) -> Option<JsonValue> {
+        let mut result = self.result.clone();
+        let mut replaced = false;
+        result.content.retain_mut(|item| {
+            if item.get("type").and_then(JsonValue::as_str) != Some("text")
+                || item.pointer("/_meta/codex~1encryptedContent") == Some(&JsonValue::Bool(true))
+            {
+                return true;
+            }
+            if replaced {
+                return false;
+            }
+            item["text"] = JsonValue::String(text.to_string());
+            replaced = true;
+            true
+        });
+        if !replaced {
+            result
+                .content
+                .insert(0, serde_json::json!({"type": "text", "text": text}));
+        }
+        Some(result.code_mode_result(payload))
+    }
+
     fn post_tool_use_input(&self, _payload: &ToolPayload) -> Option<JsonValue> {
         Some(self.tool_input.clone())
     }
@@ -115,7 +169,16 @@ impl ToolOutput for McpToolOutput {
 
 impl McpToolOutput {
     fn response_payload(&self) -> FunctionCallOutputPayload {
-        let mut payload = self.result.as_function_call_output_payload();
+        let payload = self.format_response_payload(self.result.as_function_call_output_payload());
+        // Keep raw context injection aligned with conversation-history truncation. The text is
+        // serialized again in the Responses payload, so allow JSON escaping/wrapper overhead.
+        truncate_function_output_payload(&payload, self.truncation_policy * 1.2)
+    }
+
+    fn format_response_payload(
+        &self,
+        mut payload: FunctionCallOutputPayload,
+    ) -> FunctionCallOutputPayload {
         if let Some(items) = payload.content_items_mut() {
             sanitize_original_image_detail(self.original_image_detail_supported, items);
         }
@@ -136,13 +199,7 @@ impl McpToolOutput {
             }
         }
 
-        // This is the context-injection form, so keep it aligned with the
-        // function-call output truncation that conversation history already
-        // applies. Code-mode consumers still get the raw `CallToolResult`.
-        //
-        // The text is serialized again inside the Responses payload, so allow
-        // a small buffer for JSON escaping and wrapper overhead.
-        truncate_function_output_payload(&payload, self.truncation_policy * 1.2)
+        payload
     }
 }
 
@@ -191,6 +248,8 @@ pub struct FunctionToolOutput {
     pub body: Vec<FunctionCallOutputContentItem>,
     pub success: Option<bool>,
     pub post_tool_use_response: Option<JsonValue>,
+    /// Text captured before the outer Code Mode display budget is applied.
+    pub(crate) raw_text_before_truncation: Option<String>,
 }
 
 impl FunctionToolOutput {
@@ -199,6 +258,7 @@ impl FunctionToolOutput {
             body: vec![FunctionCallOutputContentItem::InputText { text }],
             success,
             post_tool_use_response: None,
+            raw_text_before_truncation: None,
         }
     }
 
@@ -210,6 +270,7 @@ impl FunctionToolOutput {
             body: content,
             success,
             post_tool_use_response: None,
+            raw_text_before_truncation: None,
         }
     }
 
@@ -219,6 +280,32 @@ impl FunctionToolOutput {
 }
 
 impl ToolOutput for FunctionToolOutput {
+    fn raw_text_snapshot(&self) -> Option<ToolResultSnapshot> {
+        let model_text = function_call_output_content_items_to_text(&self.body)?;
+        let mut snapshot = ToolResultSnapshot::complete(
+            self.raw_text_before_truncation
+                .clone()
+                .unwrap_or_else(|| model_text.clone()),
+            !self.success_for_logging(),
+        );
+        snapshot.model_text_truncated = snapshot.text != model_text;
+        Some(snapshot)
+    }
+
+    fn response_with_replacement(
+        &self,
+        call_id: &str,
+        payload: &ToolPayload,
+        text: &str,
+    ) -> Option<ResponseInputItem> {
+        let mut body = FunctionCallOutputBody::ContentItems(self.body.clone());
+        replace_body_text(&mut body, text);
+        let FunctionCallOutputBody::ContentItems(body) = body else {
+            return None;
+        };
+        Some(function_tool_response(call_id, payload, body, self.success))
+    }
+
     fn log_preview(&self) -> String {
         telemetry_preview(
             &function_call_output_content_items_to_text(&self.body).unwrap_or_default(),
@@ -235,6 +322,19 @@ impl ToolOutput for FunctionToolOutput {
 
     fn post_tool_use_response(&self, _call_id: &str, _payload: &ToolPayload) -> Option<JsonValue> {
         self.post_tool_use_response.clone()
+    }
+
+    fn code_mode_result_with_replacement(
+        &self,
+        payload: &ToolPayload,
+        text: &str,
+    ) -> Option<JsonValue> {
+        let mut body = FunctionCallOutputBody::ContentItems(self.body.clone());
+        replace_body_text(&mut body, text);
+        let FunctionCallOutputBody::ContentItems(body) = body else {
+            return None;
+        };
+        Some(Self::from_content(body, self.success).code_mode_result(payload))
     }
 }
 
@@ -328,6 +428,43 @@ pub struct ExecCommandToolOutput {
 }
 
 impl ToolOutput for ExecCommandToolOutput {
+    fn raw_text_snapshot(&self) -> Option<ToolResultSnapshot> {
+        let omitted_bytes = self.output_omitted_bytes.map(NonZeroUsize::get);
+        Some(ToolResultSnapshot {
+            text: String::from_utf8_lossy(&self.raw_output).into_owned(),
+            is_error: self.exit_code.is_some_and(|code| code != 0),
+            completeness: ToolResultCompleteness {
+                state: if omitted_bytes.is_some() {
+                    "partial"
+                } else {
+                    "complete"
+                },
+                omitted_bytes,
+            },
+            process_id: self.process_id,
+            chunk_id: Some(self.chunk_id.clone()).filter(|id| !id.is_empty()),
+            model_text_truncated: self.truncated_output(self.model_output_max_tokens())
+                != String::from_utf8_lossy(&self.raw_output),
+        })
+    }
+
+    fn response_with_replacement(
+        &self,
+        call_id: &str,
+        payload: &ToolPayload,
+        text: &str,
+    ) -> Option<ResponseInputItem> {
+        Some(function_tool_response(
+            call_id,
+            payload,
+            vec![FunctionCallOutputContentItem::InputText {
+                // The processor replacement is bounded independently of the raw tool's budget.
+                text: self.response_text_with_output(text.to_string()),
+            }],
+            Some(true),
+        ))
+    }
+
     fn log_preview(&self) -> String {
         telemetry_preview(&self.response_text())
     }
@@ -372,6 +509,23 @@ impl ToolOutput for ExecCommandToolOutput {
     }
 
     fn code_mode_result(&self, _payload: &ToolPayload) -> JsonValue {
+        self.code_mode_result_with_output(match self.max_output_tokens {
+            Some(max_tokens) => self.truncated_output(max_tokens),
+            None => String::from_utf8_lossy(&self.raw_output).to_string(),
+        })
+    }
+
+    fn code_mode_result_with_replacement(
+        &self,
+        _payload: &ToolPayload,
+        text: &str,
+    ) -> Option<JsonValue> {
+        Some(self.code_mode_result_with_output(text.to_string()))
+    }
+}
+
+impl ExecCommandToolOutput {
+    fn code_mode_result_with_output(&self, output: String) -> JsonValue {
         #[derive(Serialize)]
         struct UnifiedExecCodeModeResult {
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -392,10 +546,7 @@ impl ToolOutput for ExecCommandToolOutput {
             exit_code: self.exit_code,
             session_id: self.process_id,
             original_token_count: self.original_token_count,
-            output: match self.max_output_tokens {
-                Some(max_tokens) => self.truncated_output(max_tokens),
-                None => String::from_utf8_lossy(&self.raw_output).to_string(),
-            },
+            output,
         };
 
         serde_json::to_value(result).unwrap_or_else(|err| {
@@ -440,6 +591,10 @@ impl ExecCommandToolOutput {
     }
 
     fn response_text(&self) -> String {
+        self.response_text_with_output(self.truncated_output(self.model_output_max_tokens()))
+    }
+
+    fn response_text_with_output(&self, output: String) -> String {
         let mut sections = Vec::new();
 
         if !self.chunk_id.is_empty() {
@@ -462,9 +617,35 @@ impl ExecCommandToolOutput {
         }
 
         sections.push("Output:".to_string());
-        sections.push(self.truncated_output(self.model_output_max_tokens()));
+        sections.push(output);
 
         sections.join("\n")
+    }
+}
+
+fn replace_body_text(body: &mut FunctionCallOutputBody, text: &str) {
+    match body {
+        FunctionCallOutputBody::Text(original) => *original = text.to_string(),
+        FunctionCallOutputBody::ContentItems(items) => {
+            let mut replaced = false;
+            items.retain_mut(|item| match item {
+                FunctionCallOutputContentItem::InputText { text: original } if !replaced => {
+                    *original = text.to_string();
+                    replaced = true;
+                    true
+                }
+                FunctionCallOutputContentItem::InputText { .. } => false,
+                _ => true,
+            });
+            if !replaced {
+                items.insert(
+                    0,
+                    FunctionCallOutputContentItem::InputText {
+                        text: text.to_string(),
+                    },
+                );
+            }
+        }
     }
 }
 
@@ -538,3 +719,7 @@ fn telemetry_preview(content: &str) -> String {
 #[cfg(test)]
 #[path = "context_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "context_processor_tests.rs"]
+mod processor_tests;

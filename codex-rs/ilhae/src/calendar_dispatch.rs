@@ -1,6 +1,7 @@
 //! Dispatch durable calendar occurrences through the configured Browser MCP.
 
 use brain_rs::schedule::BrowserBatchDispatch;
+use brain_rs::schedule::BrowserBatchOrigin;
 use brain_rs::schedule::BrowserBatchStatus;
 use brain_rs::schedule::ScheduleStore;
 use rmcp::ServiceExt;
@@ -10,6 +11,7 @@ use rmcp::transport::TokioChildProcess;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
+use std::future::Future;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,6 +19,24 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) async fn claim_due(
+    store: &ScheduleStore,
+    scope: Option<&str>,
+) -> Result<Vec<brain_rs::schedule::ScheduleTrigger>, String> {
+    if !store.has_due_with_scope(scope)? {
+        return Ok(Vec::new());
+    }
+    // Authentication and Pay HTTP complete before any Work store lock.
+    let authorization =
+        ugot_local_session::entitlement::authorize("work.scheduled_execution").await?;
+    store.try_run_automatically_with_scope(
+        scope,
+        /*schedule_id*/ None,
+        authorization.subject(),
+        || authorization.recheck(),
+    )
+}
 
 #[derive(Deserialize)]
 struct BrowserSnapshot {
@@ -185,6 +205,35 @@ async fn dispatch_pending(
     command: Command,
     pending: Vec<(BrowserBatchDispatch, bool)>,
 ) {
+    dispatch_pending_with(store, command, pending, || async {
+        let authorization =
+            ugot_local_session::entitlement::authorize("work.scheduled_execution").await?;
+        let subject = authorization.subject().to_owned();
+        Ok((subject, move || authorization.recheck()))
+    })
+    .await;
+}
+
+fn current_dispatch(
+    store: &ScheduleStore,
+    run_id: &str,
+) -> Result<Option<(BrowserBatchDispatch, bool)>, String> {
+    Ok(store
+        .calendar_browser_dispatches()?
+        .into_iter()
+        .find(|(dispatch, _)| dispatch.browser_run_id == run_id))
+}
+
+async fn dispatch_pending_with<Authorize, Authorized, Recheck>(
+    store: &ScheduleStore,
+    command: Command,
+    pending: Vec<(BrowserBatchDispatch, bool)>,
+    authorize: Authorize,
+) where
+    Authorize: Fn() -> Authorized,
+    Authorized: Future<Output = Result<(String, Recheck), String>>,
+    Recheck: Fn() -> Result<(), String>,
+{
     let transport = match TokioChildProcess::new(command) {
         Ok(transport) => transport,
         Err(error) => {
@@ -199,7 +248,47 @@ async fn dispatch_pending(
             return;
         }
     };
-    for (dispatch, enabled) in pending {
+    for (pending_dispatch, _) in pending {
+        let Some((mut dispatch, mut enabled)) =
+            current_dispatch(store, &pending_dispatch.browser_run_id).unwrap_or_else(|error| {
+                tracing::warn!("Calendar Browser receipts: {error}");
+                None
+            })
+        else {
+            continue;
+        };
+        if enabled
+            && dispatch.status == BrowserBatchStatus::Dispatching
+            && dispatch.origin == BrowserBatchOrigin::Automatic
+        {
+            let authorized: Result<(BrowserBatchDispatch, bool), String> = async {
+                let expected_subject = dispatch.subject.as_deref().ok_or("account_changed")?;
+                // No Work store transaction survives authentication or Pay HTTP.
+                let (subject, recheck) = authorize().await?;
+                if subject != expected_subject {
+                    return Err("account_changed".into());
+                }
+                // Authorization may outlive a cancellation or another dispatcher.
+                let current = current_dispatch(store, &dispatch.browser_run_id)?
+                    .ok_or("Calendar Browser receipt no longer pending")?;
+                if current.1 && current.0.status == BrowserBatchStatus::Dispatching {
+                    if current.0.subject != dispatch.subject || current.0.origin != dispatch.origin
+                    {
+                        return Err("account_changed".into());
+                    }
+                    recheck()?;
+                }
+                Ok(current)
+            }
+            .await;
+            match authorized {
+                Ok(current) => (dispatch, enabled) = current,
+                Err(error) => {
+                    tracing::warn!("Calendar Browser automatic execution deferred: {error}");
+                    continue;
+                }
+            }
+        }
         let (tool, arguments) = if !enabled && !dispatch.status.is_terminal() {
             ("batch_cancel", json!({"id": dispatch.browser_run_id}))
         } else if dispatch.status == BrowserBatchStatus::Dispatching {

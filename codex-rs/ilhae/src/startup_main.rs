@@ -2620,8 +2620,18 @@ pub async fn run_ilhae_proxy() -> anyhow::Result<()> {
 
                 let task_scope =
                     normalize_task_scope(settings_snapshot.agent.task_scope.as_deref());
-                let triggered =
-                    brain_for_kairos.schedule_run_with_scope(task_scope.as_deref(), None);
+                let triggered = match crate::calendar_dispatch::claim_due(
+                    brain_for_kairos.schedules(),
+                    task_scope.as_deref(),
+                )
+                .await
+                {
+                    Ok(triggered) => triggered,
+                    Err(error) => {
+                        tracing::warn!("Kairos scheduled execution deferred: {error}");
+                        continue;
+                    }
+                };
 
                 if triggered.is_empty() {
                     continue;
