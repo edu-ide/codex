@@ -81,11 +81,10 @@ tracing = "0.1"
 tracing-subscriber = "0.3"
 
 # MCP
-rmcp = { workspace = true }
+rmcp = { workspace = true, features = ["server", "transport-io"] }
 
 # Browser automation
 ugot-browser-service = { path = "../../../../browser-bridge-mcp/native" }
-browser-rmcp = { package = "rmcp", version = "=1.8.0", default-features = false, features = ["server", "transport-io"] }
 
 # Channel system architecture
 strum = { version = "0.26", features = ["derive"] }

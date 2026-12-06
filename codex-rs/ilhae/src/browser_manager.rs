@@ -1,10 +1,10 @@
 //! Ilhae's client of the common browser service. Browser sessions live in the service.
 
-use browser_rmcp::ErrorData;
-use browser_rmcp::model::CallToolRequestParams;
-use browser_rmcp::model::CallToolResult;
-use browser_rmcp::model::ListToolsResult;
-use browser_rmcp::model::PaginatedRequestParams;
+use rmcp::ErrorData;
+use rmcp::model::CallToolRequestParams;
+use rmcp::model::CallToolResult;
+use rmcp::model::ListToolsResult;
+use rmcp::model::PaginatedRequestParams;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;

@@ -2,19 +2,19 @@
 
 use crate::browser_manager::BrowserManager;
 use crate::settings_store::SettingsStore;
-use browser_rmcp::ErrorData;
-use browser_rmcp::ServerHandler;
-use browser_rmcp::ServiceExt;
-use browser_rmcp::model::CallToolRequestParams;
-use browser_rmcp::model::CallToolResult;
-use browser_rmcp::model::ListResourcesResult;
-use browser_rmcp::model::ListToolsResult;
-use browser_rmcp::model::PaginatedRequestParams;
-use browser_rmcp::model::ReadResourceRequestParams;
-use browser_rmcp::model::ReadResourceResult;
-use browser_rmcp::model::ServerInfo;
-use browser_rmcp::service::RequestContext;
-use browser_rmcp::service::RoleServer;
+use rmcp::ErrorData;
+use rmcp::ServerHandler;
+use rmcp::ServiceExt;
+use rmcp::model::CallToolRequestParams;
+use rmcp::model::CallToolResponse;
+use rmcp::model::ListResourcesResult;
+use rmcp::model::ListToolsResult;
+use rmcp::model::PaginatedRequestParams;
+use rmcp::model::ReadResourceRequestParams;
+use rmcp::model::ReadResourceResponse;
+use rmcp::model::ServerConfig;
+use rmcp::service::RequestContext;
+use rmcp::service::RoleServer;
 use sacp::ByteStreams;
 use sacp::Conductor;
 use sacp::ConnectTo;
@@ -66,7 +66,7 @@ impl ConnectTo<mcp::Client> for BrowserTools {
 }
 
 impl ServerHandler for BrowserTools {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         ugot_browser_service::server_info()
     }
 
@@ -93,15 +93,15 @@ impl ServerHandler for BrowserTools {
         &self,
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResult, ErrorData> {
-        ugot_browser_service::read_resource(request)
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        ugot_browser_service::read_resource(request).map(Into::into)
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResponse, ErrorData> {
         let settings = self.settings.get().browser;
         if !settings.enabled
             && !matches!(
@@ -114,6 +114,9 @@ impl ServerHandler for BrowserTools {
                 None,
             ));
         }
-        self.manager.call_tool(request, &settings).await
+        self.manager
+            .call_tool(request, &settings)
+            .await
+            .map(Into::into)
     }
 }
