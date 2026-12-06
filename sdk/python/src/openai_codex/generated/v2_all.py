@@ -1860,6 +1860,39 @@ class GitInfo(BaseModel):
     sha: str | None = None
 
 
+class GpuQueueLeaseMode(Enum):
+    exclusive = "exclusive"
+    shared = "shared"
+
+
+class GpuQueueLeaseState(Enum):
+    granted = "granted"
+    pending = "pending"
+
+
+class GpuQueueLlmRuntimeState(Enum):
+    running = "running"
+    stopped = "stopped"
+    starting = "starting"
+    stopping = "stopping"
+    unknown = "unknown"
+
+
+class GpuQueueRuntimeEventType(Enum):
+    lease_queued = "leaseQueued"
+    lease_granted = "leaseGranted"
+    lease_released = "leaseReleased"
+    lease_expired = "leaseExpired"
+    llm_stopping = "llmStopping"
+    llm_waiting_for_idle = "llmWaitingForIdle"
+    llm_idle_wait_timed_out = "llmIdleWaitTimedOut"
+    llm_stopped = "llmStopped"
+    llm_starting = "llmStarting"
+    llm_running = "llmRunning"
+    llm_stop_failed = "llmStopFailed"
+    llm_start_failed = "llmStartFailed"
+
+
 class ApplyPatchGuardianApprovalReviewAction(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -2780,16 +2813,19 @@ class ModelProviderCapabilitiesReadResponse(BaseModel):
     web_search: Annotated[bool, Field(alias="webSearch")]
 
 
-class ModelRerouteReason(RootModel[Literal["highRiskCyberActivity"]]):
-    root: Literal["highRiskCyberActivity"]
+class ModelRerouteReason(Enum):
+    high_risk_cyber_activity = "highRiskCyberActivity"
+    laya_backend = "layaBackend"
 
 
 class ModelReroutedNotification(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
+    backend_address: Annotated[str | None, Field(alias="backendAddress")] = None
     from_model: Annotated[str, Field(alias="fromModel")]
     reason: ModelRerouteReason
+    routing_reason: Annotated[str | None, Field(alias="routingReason")] = None
     thread_id: Annotated[str, Field(alias="threadId")]
     to_model: Annotated[str, Field(alias="toModel")]
     turn_id: Annotated[str, Field(alias="turnId")]
@@ -5261,6 +5297,32 @@ class ThreadGoalGetParams(BaseModel):
         populate_by_name=True,
     )
     thread_id: Annotated[str, Field(alias="threadId")]
+
+
+class ThreadGoalLoopPhase(Enum):
+    knowledge_loop = "knowledgeLoop"
+    kairos_loop = "kairosLoop"
+    super_loop = "superLoop"
+    plan_loop = "planLoop"
+    brain_research_loop = "brainResearchLoop"
+    codebase_research_loop = "codebaseResearchLoop"
+    agent_skill_research_loop = "agentSkillResearchLoop"
+    web_research_loop = "webResearchLoop"
+    research_loop = "researchLoop"
+    decision_loop = "decisionLoop"
+    wiki_loop = "wikiLoop"
+    log_loop = "logLoop"
+    improvement_loop = "improvementLoop"
+    cleanup_loop = "cleanupLoop"
+    execution_loop = "executionLoop"
+    verification_loop = "verificationLoop"
+    context_injection = "contextInjection"
+
+
+class ThreadGoalLoopStatus(Enum):
+    in_progress = "inProgress"
+    completed = "completed"
+    failed = "failed"
 
 
 class ThreadGoalMutationOrigin(Enum):
@@ -8353,6 +8415,34 @@ class GetAccountResponse(BaseModel):
     requires_openai_auth: Annotated[bool, Field(alias="requiresOpenaiAuth")]
 
 
+class GpuQueueLeaseSnapshot(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    expires_at: Annotated[int | None, Field(alias="expiresAt")] = None
+    granted_at: Annotated[int | None, Field(alias="grantedAt")] = None
+    kind: str
+    lease_id: Annotated[str, Field(alias="leaseId")]
+    llm_was_preempted: Annotated[bool, Field(alias="llmWasPreempted")]
+    mode: GpuQueueLeaseMode
+    owner: str
+    preempt_llm: Annotated[bool, Field(alias="preemptLlm")]
+    queued_at: Annotated[int, Field(alias="queuedAt")]
+    state: GpuQueueLeaseState
+
+
+class GpuQueueRuntimeEventNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    created_at: Annotated[int, Field(alias="createdAt")]
+    event_id: Annotated[str, Field(alias="eventId")]
+    event_type: Annotated[GpuQueueRuntimeEventType, Field(alias="eventType")]
+    lease: GpuQueueLeaseSnapshot | None = None
+    llm_state: Annotated[GpuQueueLlmRuntimeState, Field(alias="llmState")]
+    message: str
+
+
 class GuardianApprovalReview(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -9531,6 +9621,23 @@ class ServerRequestResolvedServerNotification(BaseModel):
     params: ServerRequestResolvedNotification
 
 
+class GpuQueueRuntimeEventServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["gpuQueue/runtimeEvent"], Field(title="GpuQueue/runtimeEventNotificationMethod")
+    ]
+    params: GpuQueueRuntimeEventNotification
+
+
 class AccountUpdatedServerNotification(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -9926,20 +10033,6 @@ class ThreadForkParams(BaseModel):
     ] = None
 
 
-class ThreadGoal(BaseModel):
-    model_config = ConfigDict(
-        populate_by_name=True,
-    )
-    created_at: Annotated[int, Field(alias="createdAt")]
-    objective: str
-    status: ThreadGoalStatus
-    thread_id: Annotated[str, Field(alias="threadId")]
-    time_used_seconds: Annotated[int, Field(alias="timeUsedSeconds")]
-    token_budget: Annotated[int | None, Field(alias="tokenBudget")] = None
-    tokens_used: Annotated[int, Field(alias="tokensUsed")]
-    updated_at: Annotated[int, Field(alias="updatedAt")]
-
-
 class ThreadGoalClearParams(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -9951,11 +10044,32 @@ class ThreadGoalClearParams(BaseModel):
     thread_id: Annotated[str, Field(alias="threadId")]
 
 
-class ThreadGoalGetResponse(BaseModel):
+class ThreadGoalLoopHistoryEntry(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
     )
-    goal: ThreadGoal | None = None
+    completed_at: Annotated[int | None, Field(alias="completedAt")] = None
+    cycle_number: Annotated[int, Field(alias="cycleNumber")]
+    detail: str | None = None
+    error: str | None = None
+    id: str
+    phase: ThreadGoalLoopPhase
+    started_at: Annotated[int, Field(alias="startedAt")]
+    status: ThreadGoalLoopStatus
+    summary: str
+    title: str
+    updated_at: Annotated[int, Field(alias="updatedAt")]
+
+
+class ThreadGoalLoopState(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    cycle_number: Annotated[int, Field(alias="cycleNumber")]
+    phase: ThreadGoalLoopPhase
+    status: ThreadGoalLoopStatus
+    summary: str
+    updated_at: Annotated[int, Field(alias="updatedAt")]
 
 
 class ThreadGoalSetParams(BaseModel):
@@ -9968,24 +10082,9 @@ class ThreadGoalSetParams(BaseModel):
         Field(description="Missing provenance does not supply user authorization."),
     ] = None
     status: ThreadGoalStatus | None = None
+    superloop_enabled: Annotated[bool | None, Field(alias="superloopEnabled")] = None
     thread_id: Annotated[str, Field(alias="threadId")]
     token_budget: Annotated[int | None, Field(alias="tokenBudget")] = None
-
-
-class ThreadGoalSetResponse(BaseModel):
-    model_config = ConfigDict(
-        populate_by_name=True,
-    )
-    goal: ThreadGoal
-
-
-class ThreadGoalUpdatedNotification(BaseModel):
-    model_config = ConfigDict(
-        populate_by_name=True,
-    )
-    goal: ThreadGoal
-    thread_id: Annotated[str, Field(alias="threadId")]
-    turn_id: Annotated[str | None, Field(alias="turnId")] = None
 
 
 class UserMessageThreadItem(BaseModel):
@@ -11332,23 +11431,6 @@ class ThreadReadStateChangedServerNotification(BaseModel):
     params: ThreadReadStateChangedNotification
 
 
-class ThreadGoalUpdatedServerNotification(BaseModel):
-    model_config = ConfigDict(
-        populate_by_name=True,
-    )
-    emitted_at_ms: Annotated[
-        int | None,
-        Field(
-            alias="emittedAtMs",
-            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
-        ),
-    ] = None
-    method: Annotated[
-        Literal["thread/goal/updated"], Field(title="Thread/goal/updatedNotificationMethod")
-    ]
-    params: ThreadGoalUpdatedNotification
-
-
 class ThreadSettingsUpdatedServerNotification(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -11569,6 +11651,46 @@ class SubAgentSessionSource(BaseModel):
 
 class SessionSource(RootModel[SessionSourceValue | CustomSessionSource | SubAgentSessionSource]):
     root: SessionSourceValue | CustomSessionSource | SubAgentSessionSource
+
+
+class ThreadGoal(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    created_at: Annotated[int, Field(alias="createdAt")]
+    loop_history: Annotated[list[ThreadGoalLoopHistoryEntry], Field(alias="loopHistory")]
+    loop_state: Annotated[ThreadGoalLoopState | None, Field(alias="loopState")] = None
+    objective: str
+    status: ThreadGoalStatus
+    superloop_enabled: Annotated[bool | None, Field(alias="superloopEnabled")] = False
+    thread_id: Annotated[str, Field(alias="threadId")]
+    time_used_seconds: Annotated[int, Field(alias="timeUsedSeconds")]
+    token_budget: Annotated[int | None, Field(alias="tokenBudget")] = None
+    tokens_used: Annotated[int, Field(alias="tokensUsed")]
+    updated_at: Annotated[int, Field(alias="updatedAt")]
+
+
+class ThreadGoalGetResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    goal: ThreadGoal | None = None
+
+
+class ThreadGoalSetResponse(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    goal: ThreadGoal
+
+
+class ThreadGoalUpdatedNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    goal: ThreadGoal
+    thread_id: Annotated[str, Field(alias="threadId")]
+    turn_id: Annotated[str | None, Field(alias="turnId")] = None
 
 
 class FunctionCallOutputThreadItem(BaseModel):
@@ -12133,6 +12255,23 @@ class ReviewStartResponse(BaseModel):
         ),
     ]
     turn: Turn
+
+
+class ThreadGoalUpdatedServerNotification(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    emitted_at_ms: Annotated[
+        int | None,
+        Field(
+            alias="emittedAtMs",
+            description="Unix timestamp (in milliseconds) when app-server emitted this notification.",
+        ),
+    ] = None
+    method: Annotated[
+        Literal["thread/goal/updated"], Field(title="Thread/goal/updatedNotificationMethod")
+    ]
+    params: ThreadGoalUpdatedNotification
 
 
 class TurnStartedServerNotification(BaseModel):
@@ -13172,6 +13311,7 @@ class ServerNotification(
         | ItemFileChangePatchUpdatedServerNotification
         | ServerRequestResolvedServerNotification
         | ItemMcpToolCallProgressServerNotification
+        | GpuQueueRuntimeEventServerNotification
         | McpServerOauthLoginCompletedServerNotification
         | McpServerStartupStatusUpdatedServerNotification
         | McpServerEventStreamNotificationServerNotification
@@ -13260,6 +13400,7 @@ class ServerNotification(
         | ItemFileChangePatchUpdatedServerNotification
         | ServerRequestResolvedServerNotification
         | ItemMcpToolCallProgressServerNotification
+        | GpuQueueRuntimeEventServerNotification
         | McpServerOauthLoginCompletedServerNotification
         | McpServerStartupStatusUpdatedServerNotification
         | McpServerEventStreamNotificationServerNotification

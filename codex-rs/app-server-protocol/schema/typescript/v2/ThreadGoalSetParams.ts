@@ -8,4 +8,4 @@ export type ThreadGoalSetParams = { threadId: string,
 /**
  * Missing provenance does not supply user authorization.
  */
-origin?: ThreadGoalMutationOrigin | null, objective?: string | null, status?: ThreadGoalStatus | null, tokenBudget?: number | null, };
+origin?: ThreadGoalMutationOrigin | null, objective?: string | null, status?: ThreadGoalStatus | null, tokenBudget?: number | null, superloopEnabled?: boolean | null, };

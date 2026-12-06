@@ -9045,6 +9045,141 @@
       },
       "type": "object"
     },
+    "GpuQueueLeaseMode": {
+      "enum": [
+        "exclusive",
+        "shared"
+      ],
+      "type": "string"
+    },
+    "GpuQueueLeaseSnapshot": {
+      "properties": {
+        "expiresAt": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "grantedAt": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "leaseId": {
+          "type": "string"
+        },
+        "llmWasPreempted": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/definitions/GpuQueueLeaseMode"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "preemptLlm": {
+          "type": "boolean"
+        },
+        "queuedAt": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/definitions/GpuQueueLeaseState"
+        }
+      },
+      "required": [
+        "kind",
+        "leaseId",
+        "llmWasPreempted",
+        "mode",
+        "owner",
+        "preemptLlm",
+        "queuedAt",
+        "state"
+      ],
+      "type": "object"
+    },
+    "GpuQueueLeaseState": {
+      "enum": [
+        "granted",
+        "pending"
+      ],
+      "type": "string"
+    },
+    "GpuQueueLlmRuntimeState": {
+      "enum": [
+        "running",
+        "stopped",
+        "starting",
+        "stopping",
+        "unknown"
+      ],
+      "type": "string"
+    },
+    "GpuQueueRuntimeEventNotification": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "properties": {
+        "createdAt": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "eventType": {
+          "$ref": "#/definitions/GpuQueueRuntimeEventType"
+        },
+        "lease": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GpuQueueLeaseSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "llmState": {
+          "$ref": "#/definitions/GpuQueueLlmRuntimeState"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "createdAt",
+        "eventId",
+        "eventType",
+        "llmState",
+        "message"
+      ],
+      "title": "GpuQueueRuntimeEventNotification",
+      "type": "object"
+    },
+    "GpuQueueRuntimeEventType": {
+      "enum": [
+        "leaseQueued",
+        "leaseGranted",
+        "leaseReleased",
+        "leaseExpired",
+        "llmStopping",
+        "llmWaitingForIdle",
+        "llmIdleWaitTimedOut",
+        "llmStopped",
+        "llmStarting",
+        "llmRunning",
+        "llmStopFailed",
+        "llmStartFailed"
+      ],
+      "type": "string"
+    },
     "GuardianApprovalReview": {
       "description": "[UNSTABLE] Temporary approval auto-review payload used by `item/autoApprovalReview/*` notifications. This shape is expected to change soon.",
       "properties": {
@@ -11983,18 +12118,31 @@
     },
     "ModelRerouteReason": {
       "enum": [
-        "highRiskCyberActivity"
+        "highRiskCyberActivity",
+        "layaBackend"
       ],
       "type": "string"
     },
     "ModelReroutedNotification": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "properties": {
+        "backendAddress": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "fromModel": {
           "type": "string"
         },
         "reason": {
           "$ref": "#/definitions/ModelRerouteReason"
+        },
+        "routingReason": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "threadId": {
           "type": "string"
@@ -17373,6 +17521,26 @@
           "properties": {
             "method": {
               "enum": [
+                "gpuQueue/runtimeEvent"
+              ],
+              "title": "GpuQueue/runtimeEventNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/GpuQueueRuntimeEventNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "GpuQueue/runtimeEventNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
                 "mcpServer/oauthLogin/completed"
               ],
               "title": "McpServer/oauthLogin/completedNotificationMethod",
@@ -19773,11 +19941,31 @@
           "format": "int64",
           "type": "integer"
         },
+        "loopHistory": {
+          "items": {
+            "$ref": "#/definitions/ThreadGoalLoopHistoryEntry"
+          },
+          "type": "array"
+        },
+        "loopState": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ThreadGoalLoopState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "objective": {
           "type": "string"
         },
         "status": {
           "$ref": "#/definitions/ThreadGoalStatus"
+        },
+        "superloopEnabled": {
+          "default": false,
+          "type": "boolean"
         },
         "threadId": {
           "type": "string"
@@ -19804,6 +19992,7 @@
       },
       "required": [
         "createdAt",
+        "loopHistory",
         "objective",
         "status",
         "threadId",
@@ -19893,6 +20082,126 @@
       "title": "ThreadGoalGetResponse",
       "type": "object"
     },
+    "ThreadGoalLoopHistoryEntry": {
+      "properties": {
+        "completedAt": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cycleNumber": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "phase": {
+          "$ref": "#/definitions/ThreadGoalLoopPhase"
+        },
+        "startedAt": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/definitions/ThreadGoalLoopStatus"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cycleNumber",
+        "id",
+        "phase",
+        "startedAt",
+        "status",
+        "summary",
+        "title",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalLoopPhase": {
+      "enum": [
+        "knowledgeLoop",
+        "kairosLoop",
+        "superLoop",
+        "planLoop",
+        "brainResearchLoop",
+        "codebaseResearchLoop",
+        "agentSkillResearchLoop",
+        "webResearchLoop",
+        "researchLoop",
+        "decisionLoop",
+        "wikiLoop",
+        "logLoop",
+        "improvementLoop",
+        "cleanupLoop",
+        "executionLoop",
+        "verificationLoop",
+        "contextInjection"
+      ],
+      "type": "string"
+    },
+    "ThreadGoalLoopState": {
+      "properties": {
+        "cycleNumber": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "phase": {
+          "$ref": "#/definitions/ThreadGoalLoopPhase"
+        },
+        "status": {
+          "$ref": "#/definitions/ThreadGoalLoopStatus"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cycleNumber",
+        "phase",
+        "status",
+        "summary",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "ThreadGoalLoopStatus": {
+      "enum": [
+        "inProgress",
+        "completed",
+        "failed"
+      ],
+      "type": "string"
+    },
     "ThreadGoalMutationOrigin": {
       "description": "Distinguishes explicit user actions from automatic goal lifecycle mutations.",
       "enum": [
@@ -19929,6 +20238,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "superloopEnabled": {
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "threadId": {

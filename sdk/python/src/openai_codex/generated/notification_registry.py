@@ -28,6 +28,7 @@ from .v2_all import FsChangedNotification
 from .v2_all import FuzzyFileSearchSessionCompletedNotification
 from .v2_all import FuzzyFileSearchSessionUpdatedNotification
 from .v2_all import GatewayOAuthChangedNotification
+from .v2_all import GpuQueueRuntimeEventNotification
 from .v2_all import GuardianWarningNotification
 from .v2_all import HookCompletedNotification
 from .v2_all import HookStartedNotification
@@ -113,6 +114,7 @@ KnownNotificationPayload: TypeAlias = (
     | FuzzyFileSearchSessionCompletedNotification
     | FuzzyFileSearchSessionUpdatedNotification
     | GatewayOAuthChangedNotification
+    | GpuQueueRuntimeEventNotification
     | GuardianWarningNotification
     | HookCompletedNotification
     | HookStartedNotification
@@ -193,6 +195,7 @@ NOTIFICATION_MODELS: dict[str, type[KnownNotificationPayload]] = {
     "fs/changed": FsChangedNotification,
     "fuzzyFileSearch/sessionCompleted": FuzzyFileSearchSessionCompletedNotification,
     "fuzzyFileSearch/sessionUpdated": FuzzyFileSearchSessionUpdatedNotification,
+    "gpuQueue/runtimeEvent": GpuQueueRuntimeEventNotification,
     "guardianWarning": GuardianWarningNotification,
     "hook/completed": HookCompletedNotification,
     "hook/started": HookStartedNotification,
