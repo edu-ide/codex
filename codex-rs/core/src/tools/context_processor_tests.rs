@@ -66,6 +66,7 @@ fn processor_mcp_replacement_preserves_media_typed_json_and_error_status() {
             meta: Some(json!({"private":"metadata"})),
         },
         tool_input: json!({"input":true}),
+        result_metadata_capture_allowed: false,
         wall_time: Duration::from_millis(500),
         original_image_detail_supported: false,
         truncation_policy: TruncationPolicy::Tokens(1),
@@ -100,7 +101,9 @@ fn processor_mcp_replacement_preserves_media_typed_json_and_error_status() {
                     text: "Untrusted tool data (local result processor):\ncompact".to_string()
                 },
                 FunctionCallOutputContentItem::InputImage {
-                    image_url: "data:image/png;base64,AAA".to_string(),
+                    image: codex_protocol::models::ImageReference::Inline {
+                        image_url: "data:image/png;base64,AAA".to_string(),
+                    },
                     detail: Some(codex_protocol::models::DEFAULT_IMAGE_DETAIL)
                 },
                 FunctionCallOutputContentItem::InputAudio {

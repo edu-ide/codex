@@ -30,11 +30,18 @@ impl Gauge {
 
     /// Decrements the gauge without allowing an underflow.
     pub fn decrement(&self) {
-        let _ = self
-            .value
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                Some(value.saturating_sub(1))
-            });
+        let mut current = self.value.load(Ordering::Relaxed);
+        while current > 0 {
+            match self.value.compare_exchange_weak(
+                current,
+                current - 1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
     }
 
     /// Increments the gauge for the lifetime of the returned guard.

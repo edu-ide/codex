@@ -18,7 +18,10 @@ impl ToolExecutor<ToolInvocation> for BrainArtifactOpsHandler {
     fn spec(&self) -> ToolSpec {
         create_brain_artifact_ops_tool()
     }
-    fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
+    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
+    where
+        ToolInvocation: 'a,
+    {
         Box::pin(self.handle_call(invocation))
     }
 }

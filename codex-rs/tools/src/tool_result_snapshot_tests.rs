@@ -9,7 +9,7 @@ use serde_json::json;
 fn model_replacement_preserves_typed_results_success_and_provenance() {
     let value = json!({"structured": {"count": 3}});
     let original = JsonToolOutput::with_success(value.clone(), Some(false)).with_external_context();
-    let preview = original.log_preview();
+    let preview = original.log_output();
     let payload = ToolPayload::Function {
         arguments: "{}".to_string(),
     };
@@ -27,7 +27,7 @@ fn model_replacement_preserves_typed_results_success_and_provenance() {
         }
     );
     assert_eq!(wrapped.code_mode_result(&payload), value);
-    assert_eq!(wrapped.log_preview(), preview);
+    assert_eq!(wrapped.log_output(), preview);
     assert!(!wrapped.success_for_logging());
     assert!(wrapped.contains_external_context());
 }

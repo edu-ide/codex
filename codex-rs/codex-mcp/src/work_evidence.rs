@@ -131,7 +131,7 @@ impl WorkEvidenceOutbox {
                     .call_tool(
                         RECORD_TOOL.to_string(),
                         Some(event.clone()),
-                        /*meta*/ None,
+                        |_| Ok(None),
                         Some(Duration::from_secs(10)),
                     )
                     .await;

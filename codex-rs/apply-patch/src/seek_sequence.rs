@@ -26,23 +26,20 @@ pub(crate) fn seek_sequence(
     if pattern.len() > lines.len() {
         return None;
     }
-    let end = lines.len().saturating_sub(pattern.len());
     let search_start = if eof && lines.len() >= pattern.len() {
-        (lines.len() - pattern.len()).max(start)
+        let eof_start = lines.len() - pattern.len();
+        eof_start.max(start)
     } else {
         start
     };
-    if search_start > end {
-        return None;
-    }
     // Exact match first.
-    for i in search_start..=end {
+    for i in search_start..=lines.len().saturating_sub(pattern.len()) {
         if lines[i..i + pattern.len()] == *pattern {
             return Some(i);
         }
     }
     // Then rstrip match.
-    for i in search_start..=end {
+    for i in search_start..=lines.len().saturating_sub(pattern.len()) {
         let mut ok = true;
         for (p_idx, pat) in pattern.iter().enumerate() {
             if lines[i + p_idx].trim_end() != pat.trim_end() {
@@ -55,7 +52,7 @@ pub(crate) fn seek_sequence(
         }
     }
     // Finally, trim both sides to allow more lenience.
-    for i in search_start..=end {
+    for i in search_start..=lines.len().saturating_sub(pattern.len()) {
         let mut ok = true;
         for (p_idx, pat) in pattern.iter().enumerate() {
             if lines[i + p_idx].trim() != pat.trim() {
@@ -78,11 +75,9 @@ pub(crate) fn seek_sequence(
     // ------------------------------------------------------------------
 
     fn normalise(s: &str) -> String {
-        let mut result = String::with_capacity(s.len());
-        let mut in_ws = false;
-
-        for c in s.trim().chars() {
-            let nc = match c {
+        s.trim()
+            .chars()
+            .map(|c| match c {
                 // Various dash / hyphen code-points → ASCII '-'
                 '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
                 | '\u{2212}' => '-',
@@ -95,22 +90,11 @@ pub(crate) fn seek_sequence(
                 | '\u{2007}' | '\u{2008}' | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{205F}'
                 | '\u{3000}' => ' ',
                 other => other,
-            };
-
-            if nc.is_whitespace() {
-                if !in_ws {
-                    result.push(' ');
-                    in_ws = true;
-                }
-            } else {
-                result.push(nc);
-                in_ws = false;
-            }
-        }
-        result
+            })
+            .collect::<String>()
     }
 
-    for i in search_start..=end {
+    for i in search_start..=lines.len().saturating_sub(pattern.len()) {
         let mut ok = true;
         for (p_idx, pat) in pattern.iter().enumerate() {
             if normalise(&lines[i + p_idx]) != normalise(pat) {
@@ -140,7 +124,7 @@ mod tests {
         let lines = to_vec(&["foo", "bar", "baz"]);
         let pattern = to_vec(&["bar", "baz"]);
         assert_eq!(
-            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ false),
+            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ false,),
             Some(1)
         );
     }
@@ -151,7 +135,7 @@ mod tests {
         // Pattern omits trailing whitespace.
         let pattern = to_vec(&["foo", "bar"]);
         assert_eq!(
-            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ false),
+            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ false,),
             Some(0)
         );
     }
@@ -162,7 +146,7 @@ mod tests {
         // Pattern omits any additional whitespace.
         let pattern = to_vec(&["foo", "bar"]);
         assert_eq!(
-            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ false),
+            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ false,),
             Some(0)
         );
     }
@@ -173,33 +157,8 @@ mod tests {
         let pattern = to_vec(&["too", "many", "lines"]);
         // Should not panic – must return None when pattern cannot possibly fit.
         assert_eq!(
-            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ false),
+            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ false,),
             None
-        );
-    }
-
-    #[test]
-    fn test_eof_search_respects_start_offset() {
-        let lines = to_vec(&["alpha", "last"]);
-        let pattern = to_vec(&["last"]);
-        assert_eq!(
-            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ true),
-            Some(1)
-        );
-        assert_eq!(
-            seek_sequence(&lines, &pattern, /*start*/ 2, /*eof*/ true),
-            None
-        );
-    }
-
-    #[test]
-    fn test_normalise_collapses_whitespace() {
-        let lines = to_vec(&["  foo \t bar  "]);
-        // Pattern has different whitespace density but same words.
-        let pattern = to_vec(&["foo bar"]);
-        assert_eq!(
-            seek_sequence(&lines, &pattern, /*start*/ 0, /*eof*/ false),
-            Some(0)
         );
     }
 }

@@ -1,12 +1,13 @@
 //! Compact TUI rendering for MCP resource discovery/read tool calls.
 
-use codex_protocol::mcp::CallToolResult;
 use ratatui::prelude::Line;
 use ratatui::style::Stylize;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::McpInvocation;
+use super::mcp::McpContentBlock;
+use super::mcp::McpToolResult;
 
 const MAX_TREE_ENTRIES: usize = 12;
 
@@ -102,7 +103,7 @@ pub(super) fn format_mcp_resource_invocation(invocation: &McpInvocation) -> Opti
 
 pub(super) fn render_mcp_resource_result(
     invocation: &McpInvocation,
-    result: &CallToolResult,
+    result: &McpToolResult,
     width: usize,
 ) -> Option<Vec<Line<'static>>> {
     let text = first_text_block(result)?;
@@ -121,17 +122,14 @@ pub(super) fn render_mcp_resource_result(
 
 pub(super) fn raw_mcp_resource_result(
     invocation: &McpInvocation,
-    result: &CallToolResult,
+    result: &McpToolResult,
 ) -> Option<Vec<Line<'static>>> {
     render_mcp_resource_result(invocation, result, usize::MAX)
         .map(|lines| lines.into_iter().map(unstyle_line).collect())
 }
 
-fn first_text_block(result: &CallToolResult) -> Option<&str> {
-    result
-        .content
-        .iter()
-        .find_map(|block| block.get("text").and_then(Value::as_str))
+fn first_text_block(result: &McpToolResult) -> Option<&str> {
+    result.content.iter().find_map(McpContentBlock::text)
 }
 
 #[derive(Clone, Copy)]

@@ -69,8 +69,8 @@ impl ModelTextReplacement {
 mod tests;
 
 impl ToolOutput for ModelTextReplacement {
-    fn log_preview(&self) -> String {
-        self.original.log_preview()
+    fn log_output(&self) -> String {
+        self.original.log_output()
     }
     fn success_for_logging(&self) -> bool {
         self.original.success_for_logging()

@@ -1,16 +1,20 @@
 use std::borrow::Cow;
 
-use sqlx::SqlitePool;
+use crate::sqlite::SqliteWriteQueryExt;
 use sqlx::migrate::Migrator;
+use sqlx_sqlite::SqlitePool;
 
-pub(crate) static STATE_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-pub(crate) static LOGS_MIGRATOR: Migrator = sqlx::migrate!("./logs_migrations");
-pub(crate) static GOALS_MIGRATOR: Migrator = sqlx::migrate!("./goals_migrations");
-pub(crate) static ILHAE_GOALS_MIGRATOR: Migrator = sqlx::migrate!("./ilhae_goals_migrations");
-static LEGACY_ILHAE_STATE_MIGRATOR: Migrator = sqlx::migrate!("./legacy_state_migrations");
-pub(crate) static MEMORIES_MIGRATOR: Migrator = sqlx::migrate!("./memory_migrations");
-pub(crate) static QUEUE_MIGRATOR: Migrator = sqlx::migrate!("./queue_migrations");
-pub(crate) static THREAD_HISTORY_MIGRATOR: Migrator = sqlx::migrate!("./thread_history_migrations");
+pub(crate) static STATE_MIGRATOR: Migrator = sqlx_macros::migrate!("./migrations");
+pub(crate) static LOGS_MIGRATOR: Migrator = sqlx_macros::migrate!("./logs_migrations");
+pub(crate) static GOALS_MIGRATOR: Migrator = sqlx_macros::migrate!("./goals_migrations");
+pub(crate) static ILHAE_GOALS_MIGRATOR: Migrator =
+    sqlx_macros::migrate!("./ilhae_goals_migrations");
+static LEGACY_ILHAE_STATE_MIGRATOR: Migrator =
+    sqlx_macros::migrate!("./legacy_state_migrations");
+pub(crate) static MEMORIES_MIGRATOR: Migrator = sqlx_macros::migrate!("./memory_migrations");
+pub(crate) static QUEUE_MIGRATOR: Migrator = sqlx_macros::migrate!("./queue_migrations");
+pub(crate) static THREAD_HISTORY_MIGRATOR: Migrator =
+    sqlx_macros::migrate!("./thread_history_migrations");
 
 const ILHAE_GOALS_MIGRATIONS_TABLE: &str = "_ilhae_goals_migrations";
 
@@ -121,7 +125,7 @@ WHERE version = ?
     .bind(38_i64)
     .bind(recency_migration.checksum.as_ref())
     .bind(recency_migration.version)
-    .execute(pool)
+    .execute_with_busy_retry(pool)
     .await?;
     Ok(())
 }

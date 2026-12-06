@@ -1,62 +1,40 @@
-[[bin]]
-name = "codex-responses-api-proxy"
-path = "src/main.rs"
-
 [package]
 name = "codex-responses-api-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [lib]
 name = "codex_responses_api_proxy"
 path = "src/lib.rs"
 doctest = false
 
+[[bin]]
+name = "codex-responses-api-proxy"
+path = "src/main.rs"
+
 [lints]
 workspace = true
 
-[package.version]
-workspace = true
+[dependencies]
+anyhow = { workspace = true }
+bytes = { workspace = true }
+clap = { workspace = true, features = ["derive"] }
+codex-http-client = { workspace = true }
+codex-process-hardening = { workspace = true }
+ctor = { workspace = true }
+http = { workspace = true }
+libc = { workspace = true }
+reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tiny_http = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time", "net"] }
+url = { workspace = true }
+zeroize = { workspace = true, features = ["serde"] }
 
-[package.edition]
-workspace = true
-
-[package.license]
-workspace = true
-
-[dependencies.anyhow]
-workspace = true
-
-[dependencies.clap]
-version = "4"
-features = [ "derive",]
-
-[dependencies.codex-process-hardening]
-workspace = true
-
-[dependencies.ctor]
-workspace = true
-
-[dependencies.libc]
-workspace = true
-
-[dependencies.reqwest]
-workspace = true
-features = [ "blocking", "json", "rustls-tls",]
-
-[dependencies.serde]
-version = "1"
-features = [ "derive",]
-
-[dependencies.serde_json]
-workspace = true
-
-[dependencies.tempfile]
-workspace = true
-
-[dependencies.tiny_http]
-workspace = true
-
-[dependencies.zeroize]
-workspace = true
-
-[dev-dependencies.pretty_assertions]
-workspace = true
+[dev-dependencies]
+pretty_assertions = { workspace = true }
+tracing = { workspace = true }
+tracing-test = { workspace = true, features = ["no-env-filter"] }

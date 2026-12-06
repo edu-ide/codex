@@ -114,7 +114,7 @@ mod tests {
 
         assert_eq!(
             status.enum_values,
-            Some(vec![json!("complete"), json!("blocked")])
+            Some(vec![json!("complete"), json!("blocked")].into_boxed_slice())
         );
     }
 }

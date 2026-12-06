@@ -85,7 +85,7 @@ rmcp = { workspace = true }
 
 # Browser automation
 ugot-browser-service = { path = "../../../../browser-bridge-mcp/native" }
-browser-rmcp = { package = "rmcp", version = "=1.8.0", default-features = false, features = ["server", "transport-io"] }
+browser-rmcp = { package = "rmcp", version = "=3.8.0", default-features = false, features = ["server", "transport-io"] }
 
 # Channel system architecture
 strum = { version = "0.26", features = ["derive"] }

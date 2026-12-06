@@ -12,7 +12,6 @@ use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::state::ActiveTurn;
 use crate::state::TurnState;
-use crate::tasks::MailboxParentProvenance;
 use crate::tasks::RegularTask;
 use crate::tools::context::ToolPayload;
 use crate::tools::handlers::goal_spec::UPDATE_GOAL_TOOL_NAME;
@@ -2031,7 +2030,7 @@ impl Session {
             return Ok(());
         }
         if tool_name.namespace.is_none() && tool_name.name == "apply_patch" {
-            let Some(turn_environment) = turn_context.environments.primary() else {
+            let Some(turn_environment) = turn_context.initial_environments.primary() else {
                 return Err(
                     "apply_patch cannot run during a non-execution goal loop without an active environment"
                         .to_string(),
@@ -2071,7 +2070,7 @@ impl Session {
     pub(crate) async fn filter_thread_goal_continuation_tools(
         &self,
         turn_context: &TurnContext,
-        tools: &mut Vec<ToolSpec>,
+        tools: &mut std::sync::Arc<[ToolSpec]>,
     ) {
         let continuation_turn = self.goal_runtime.continuation_turn.lock().await;
         let Some(continuation_turn) = continuation_turn
@@ -2083,9 +2082,11 @@ impl Session {
         if continuation_turn.phase.is_execution() {
             return;
         }
-        tools.retain_mut(|tool| {
+        let mut filtered = tools.to_vec();
+        filtered.retain_mut(|tool| {
             expose_tool_in_non_execution_goal_phase(continuation_turn.phase, tool)
         });
+        *tools = std::sync::Arc::from(filtered);
     }
 
     async fn clear_reserved_goal_continuation_turn(&self, turn_state: &Arc<Mutex<TurnState>>) {
@@ -2619,14 +2620,27 @@ impl Session {
                 candidate
                     .items
                     .into_iter()
-                    .map(crate::session::TurnInput::ResponseItem)
+                    .map(|item| crate::session::TurnInput::ResponseItem(item.into()))
                     .collect(),
             )
             .await;
 
-        let turn_context = self
-            .new_default_turn_with_sub_id(uuid::Uuid::new_v4().to_string())
-            .await;
+        let turn_context = match self
+            .new_turn_with_sub_id(
+                uuid::Uuid::new_v4().to_string(),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+        {
+            Ok((turn_context, _)) => turn_context,
+            Err(err) => {
+                tracing::warn!(%err, "failed to prepare goal continuation turn");
+                self.clear_reserved_goal_continuation_turn(&turn_state)
+                    .await;
+                return;
+            }
+        };
         self.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
             .await;
         let still_reserved = {
@@ -2664,7 +2678,9 @@ impl Session {
                 self.input_queue
                     .extend_pending_input_for_turn_state(
                         turn_state.as_ref(),
-                        vec![crate::session::TurnInput::ResponseItem(loop_context_item)],
+                        vec![crate::session::TurnInput::ResponseItem(
+                            loop_context_item.into(),
+                        )],
                     )
                     .await;
                 self.record_thread_goal_loop_events(
@@ -2677,14 +2693,8 @@ impl Session {
                 .await;
             }
         }
-        self.start_task(
-            turn_context,
-            Vec::new(),
-            RegularTask::new(),
-            /*input_persisted*/ None,
-            MailboxParentProvenance::Attribute,
-        )
-        .await;
+        self.start_task(turn_context, Vec::new(), RegularTask::new())
+            .await;
     }
 
     async fn goal_continuation_candidate_if_active(
@@ -2883,8 +2893,10 @@ impl Session {
             return Ok(None);
         }
 
-        self.try_ensure_rollout_materialized()
-            .await
+        self.try_ensure_rollout_materialized(
+            codex_thread_store::PersistContext::ThreadPreparation,
+        )
+        .await
             .context("failed to materialize rollout before opening state db for thread goals")?;
 
         let state_db = if let Some(state_db) = self.state_db() {
@@ -3551,6 +3563,8 @@ mod tests {
         assert_eq!(
             item,
             ResponseItem::Message {
+                encrypted_content: None,
+                status: None,
                 id: None,
                 role: "user".to_string(),
                 content: vec![ContentItem::InputText {
@@ -4615,6 +4629,7 @@ mod tests {
             content,
             phase,
             internal_chat_message_metadata_passthrough,
+            ..
         } = item
         else {
             panic!("expected loop context to be a message");

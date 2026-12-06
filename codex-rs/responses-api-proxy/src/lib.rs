@@ -30,13 +30,17 @@ use tiny_http::Response;
 use tiny_http::Server;
 use tiny_http::StatusCode;
 
+mod auth;
 mod autostart;
 mod dump;
+mod github_oidc;
 mod read_api_key;
 mod sglang_qwen;
+use auth::Auth;
 pub use autostart::SglangQwenProxy;
 pub use autostart::maybe_start_sglang_qwen_proxy;
 use dump::ExchangeDumper;
+use github_oidc::GithubOidc;
 use read_api_key::read_auth_header_from_stdin;
 use sglang_qwen::build_sglang_qwen_response_body_with_tool_name_map;
 use sglang_qwen::canonical_model_id_from_models_response;
@@ -44,8 +48,10 @@ use sglang_qwen::derive_chat_completions_url;
 use sglang_qwen::derive_models_url;
 use sglang_qwen::responses_to_chat_completions_request_with_tool_name_map;
 
+const OPENAI_RESPONSES_URL: &str = "https://api.openai.com/v1/responses";
+
 /// CLI arguments for the proxy.
-#[derive(Debug, Clone, Parser)]
+#[derive(Clone, Debug, Parser)]
 #[command(name = "responses-api-proxy", about = "Minimal OpenAI responses proxy")]
 pub struct Args {
     /// Port to listen on. If not set, an ephemeral port is used.
@@ -71,6 +77,57 @@ pub struct Args {
     /// Provider compatibility mode for the upstream.
     #[arg(long, value_enum, default_value_t = ProviderMode::Passthrough)]
     pub provider_mode: ProviderMode,
+
+    /// Authenticate to the OpenAI API using GitHub Actions workload identity.
+    /// In this mode stdin supplies the GitHub OIDC request token, not an API key.
+    #[arg(long, requires_all = ["oidc_audience", "identity_provider_id", "service_account_id", "github_oidc_request_url"])]
+    pub github_oidc: bool,
+
+    /// Audience configured on the OpenAI workload identity provider.
+    #[arg(long, requires = "github_oidc", value_name = "AUDIENCE")]
+    pub oidc_audience: Option<String>,
+
+    /// OpenAI workload identity provider ID.
+    #[arg(long, requires = "github_oidc", value_name = "ID")]
+    pub identity_provider_id: Option<String>,
+
+    /// OpenAI service account ID selected by the provider mapping.
+    #[arg(long, requires = "github_oidc", value_name = "ID")]
+    pub service_account_id: Option<String>,
+
+    /// HTTPS token-request URL from GitHub's runner-provided ACTIONS_ID_TOKEN_REQUEST_URL.
+    ///
+    /// Use the value directly from the trusted runner environment, never from
+    /// a workflow input or repository content. The proxy sends the GitHub
+    /// request credential to this URL.
+    #[arg(long, requires = "github_oidc", value_name = "URL")]
+    pub github_oidc_request_url: Option<String>,
+}
+
+impl Args {
+    fn auth(&self) -> Result<Auth> {
+        if self.github_oidc {
+            Auth::validate_federated_upstream(&self.upstream_url)?;
+            let provider = required(&self.identity_provider_id, "--identity-provider-id")?;
+            let service_account = required(&self.service_account_id, "--service-account-id")?;
+            let audience = required(&self.oidc_audience, "--oidc-audience")?;
+            let request_url = required(&self.github_oidc_request_url, "--github-oidc-request-url")?;
+            Auth::federated(
+                GithubOidc::from_stdin(request_url, audience)?,
+                provider.to_owned(),
+                service_account.to_owned(),
+            )
+        } else {
+            Ok(Auth::ApiKey(read_auth_header_from_stdin()?))
+        }
+    }
+}
+
+fn required<'a>(value: &'a Option<String>, name: &str) -> Result<&'a str> {
+    value
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| anyhow!("workload identity requires a nonempty {name}"))
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
@@ -102,8 +159,16 @@ struct BufferedUpstreamResponse {
 
 /// Entry point for the library main, for parity with other crates.
 pub fn run_main(args: Args) -> Result<()> {
-    let auth_header = match args.provider_mode {
-        ProviderMode::Passthrough => Some(read_auth_header_from_stdin()?),
+    let auth = match args.provider_mode {
+        ProviderMode::Passthrough => {
+            let auth = Arc::new(args.auth()?);
+            if args.github_oidc {
+                // Complete the initial exchange before publishing server info.
+                // API keys have already been validated when read from stdin.
+                auth.header()?;
+            }
+            Some(auth)
+        }
         ProviderMode::SglangQwen => None,
     };
 
@@ -134,8 +199,13 @@ pub fn run_main(args: Args) -> Result<()> {
     }
     let server = Server::from_listener(listener, None)
         .map_err(|err| anyhow!("creating HTTP server: {err}"))?;
+    let redirect_policy = auth
+        .as_ref()
+        .map(|auth| auth.redirect_policy())
+        .unwrap_or_else(reqwest::redirect::Policy::default);
     let client = Arc::new(
         Client::builder()
+            .redirect(redirect_policy)
             // Disable reqwest's 30s default so long-lived response streams keep flowing.
             .timeout(None::<Duration>)
             .build()
@@ -147,6 +217,7 @@ pub fn run_main(args: Args) -> Result<()> {
     let http_shutdown = args.http_shutdown;
     for request in server.incoming_requests() {
         let client = client.clone();
+        let auth = auth.clone();
         let forward_config = forward_config.clone();
         let dump_dir = dump_dir.clone();
         std::thread::spawn(move || {
@@ -157,7 +228,7 @@ pub fn run_main(args: Args) -> Result<()> {
 
             if let Err(e) = forward_request(
                 &client,
-                auth_header,
+                auth.as_deref(),
                 &forward_config,
                 dump_dir.as_deref(),
                 request,
@@ -197,14 +268,15 @@ fn write_server_info(path: &Path, port: u16) -> Result<()> {
 
 fn forward_request(
     client: &Client,
-    auth_header: Option<&'static str>,
+    auth: Option<&Auth>,
     config: &ForwardConfig,
     dump_dir: Option<&ExchangeDumper>,
     req: Request,
 ) -> Result<()> {
     match config.provider_mode {
         ProviderMode::Passthrough => {
-            forward_passthrough_request(client, auth_header, config, dump_dir, req)
+            let auth = auth.ok_or_else(|| anyhow!("passthrough mode requires auth"))?;
+            forward_passthrough_request(client, auth, config, dump_dir, req)
         }
         ProviderMode::SglangQwen => forward_sglang_qwen_request(client, config, dump_dir, req),
     }
@@ -212,7 +284,7 @@ fn forward_request(
 
 fn forward_passthrough_request(
     client: &Client,
-    auth_header: Option<&'static str>,
+    auth: &Auth,
     config: &ForwardConfig,
     dump_dir: Option<&ExchangeDumper>,
     mut req: Request,
@@ -263,13 +335,15 @@ fn forward_passthrough_request(
         }
     }
 
-    // As part of our effort to to keep `auth_header` secret, we use a
-    // combination of `from_static()` and `set_sensitive(true)`.
-    if let Some(auth_header) = auth_header {
-        let mut auth_header_value = HeaderValue::from_static(auth_header);
-        auth_header_value.set_sensitive(true);
-        headers.insert(AUTHORIZATION, auth_header_value);
-    }
+    let auth_header = match auth.header() {
+        Ok(value) => value,
+        Err(err) => {
+            // No token, request URL or upstream error body is exposed to the caller.
+            let _ = req.respond(Response::new_empty(StatusCode(502)));
+            return Err(err);
+        }
+    };
+    headers.insert(AUTHORIZATION, auth_header.value.clone());
 
     headers.insert(HOST, config.host_header.clone());
 
@@ -286,6 +360,11 @@ fn forward_passthrough_request(
     // implements `Read`, so we can use it directly as the body of the
     // `tiny_http::Response`.
     let status = upstream_resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        // Do not replay a Responses POST. A subsequent request can obtain a
+        // fresh credential, but a late 401 must not evict one renewed in-flight.
+        auth_header.invalidate();
+    }
     let mut response_headers = Vec::new();
     for (name, value) in upstream_resp.headers().iter() {
         // Skip headers that tiny_http manages itself.

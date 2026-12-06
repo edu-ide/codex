@@ -56,6 +56,10 @@ impl App {
         app_server: &mut AppServerSession,
         thread_id: ThreadId,
     ) {
+        if self.chat_widget.has_misalignment_policy_violation() {
+            return;
+        }
+
         let result = app_server.thread_goal_get(thread_id).await;
         if self.current_displayed_thread_id() != Some(thread_id) {
             return;
@@ -329,7 +333,7 @@ impl App {
             )),
             footer_hint: Some(standard_popup_hint_line()),
             items,
-            ..Default::default()
+            ..SelectionViewParams::confirmation()
         });
     }
 
@@ -348,7 +352,7 @@ async fn cleanup_materialized_goal_files(
     output_dir: Option<goal_files::GoalFilePath>,
 ) {
     if let Some(output_dir) = output_dir
-        && let Err(err) = app_server.fs_remove_path(&output_dir).await
+        && let Err(err) = app_server.file_system().fs_remove_path(&output_dir).await
     {
         tracing::warn!("failed to clean up materialized goal files at {output_dir}: {err}");
     }
@@ -464,10 +468,13 @@ mod tests {
             objective: "Finish the thing.".to_string(),
             status,
             token_budget: None,
+            superloop_enabled: false,
             tokens_used: 0,
             time_used_seconds: 0,
             created_at: 1_776_272_400,
             updated_at: 1_776_272_460,
+            loop_state: None,
+            loop_history: Vec::new(),
         }
     }
 }

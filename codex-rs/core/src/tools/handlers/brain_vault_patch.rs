@@ -73,7 +73,10 @@ impl ToolExecutor<ToolInvocation> for BrainVaultPatchHandler {
         create_brain_vault_patch_tool()
     }
 
-    fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
+    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
+    where
+        ToolInvocation: 'a,
+    {
         Box::pin(self.handle_call(invocation))
     }
 }
@@ -103,7 +106,7 @@ impl BrainVaultPatchHandler {
         #[allow(deprecated)]
         let fallback_cwd = turn.cwd.to_path_buf();
         let cwd = turn
-            .environments
+            .initial_environments
             .primary()
             .map(|environment| environment.cwd().to_path_buf())
             .unwrap_or(fallback_cwd);

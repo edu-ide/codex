@@ -65,7 +65,7 @@ fn restrict_outcome(
             if let Some(path) = outcome
                 .skills
                 .first()
-                .map(|skill| skill.path_to_skills_md.clone())
+                .and_then(|skill| skill.path_to_skills_md.to_abs_path().ok())
             {
                 outcome
                     .errors

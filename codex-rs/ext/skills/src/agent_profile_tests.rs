@@ -19,7 +19,9 @@ fn discovered_skills() -> SkillLoadOutcome {
             interface: None,
             dependencies: None,
             policy: None,
-            path_to_skills_md: AbsolutePathBuf::try_from(root.join(name).join("SKILL.md")).unwrap(),
+            path_to_skills_md: codex_utils_path_uri::PathUri::from_abs_path(
+                &AbsolutePathBuf::try_from(root.join(name).join("SKILL.md")).unwrap(),
+            ),
             scope,
             plugin_id: None,
             remote_plugin_id: None,
