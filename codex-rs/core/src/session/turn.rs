@@ -1792,6 +1792,7 @@ async fn run_sampling_request(
         incremental_tools,
     );
     let mut retry_state = ResponsesStreamRetryState::default();
+    let mut space_recommendation_prepared = false;
     let mut initial_input = Some(input);
     let mut original_input = None;
     let mut retry_without_tools_after_malformed_tool_call = false;
@@ -1833,6 +1834,10 @@ async fn run_sampling_request(
                 &responses_metadata,
             )
             .await?;
+        }
+        if !space_recommendation_prepared {
+            client_session.set_space_recommendation(&step_context.mcp, &prompt);
+            space_recommendation_prepared = true;
         }
         let mut draining_for_mailbox = false;
         let err = match try_run_sampling_request(

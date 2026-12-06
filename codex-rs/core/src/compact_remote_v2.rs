@@ -291,6 +291,7 @@ async fn run_remote_compaction_request_v2(
     transport: CompactionRequestTransport<'_>,
 ) -> CodexResult<RemoteCompactionV2Output> {
     let turn_context = &step_context.turn;
+    sess.services.model_client.record_space_compaction();
     let client_session = match transport {
         CompactionRequestTransport::Background(turn_state, auth_owner_generation) => {
             let settings = &step_context.settings;
@@ -309,6 +310,7 @@ async fn run_remote_compaction_request_v2(
                     &turn_state, auth_owner_generation, /*event_sender*/ None, prompt, &settings.model_info, &step_context.session_telemetry, effort,
                     settings.reasoning_summary, settings.service_tier.clone(), responses_metadata,
                     &trace,
+                    /*space_guard*/ None,
                 ) => stream?,
             };
             return collect_compaction_output(

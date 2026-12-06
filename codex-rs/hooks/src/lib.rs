@@ -12,6 +12,7 @@ pub use environment::HookEnvironmentExecutor;
 mod output_spill;
 mod registry;
 pub mod schema;
+pub mod space_recommendation;
 mod tool_result_processor;
 mod types;
 

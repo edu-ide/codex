@@ -1841,6 +1841,11 @@ impl Session {
                     workspace_routing.as_ref().clone(),
                     extensions.model_request_contributors().to_vec(),
                 )
+                .with_space_root(
+                    &config.codex_home,
+                    session_configuration.parent_thread_id.or(forked_from_id),
+                    matches!(&initial_history, InitialHistory::Resumed(_)),
+                )
                 .with_executed_tool_calls(executed_tool_calls.clone())
                 .with_restored_history(matches!(
                     &initial_history,

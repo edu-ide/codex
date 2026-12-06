@@ -308,6 +308,9 @@ struct DebugCommand {
 
 #[derive(Debug, clap::Subcommand)]
 enum DebugSubcommand {
+    /// Render local Space recommendation capability status as JSON.
+    SpaceRecommendation,
+
     /// Render the raw model catalog as JSON.
     Models(DebugModelsCommand),
 
@@ -2769,6 +2772,17 @@ async fn cli_main(
             }
         }
         Some(Subcommand::Debug(DebugCommand { subcommand })) => match subcommand {
+            DebugSubcommand::SpaceRecommendation => {
+                reject_remote_mode_for_subcommand(
+                    root_remote.as_deref(),
+                    root_remote_auth_token_env.as_deref(),
+                    "debug space-recommendation",
+                )?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&codex_core::space_recommendation_status())?
+                );
+            }
             DebugSubcommand::Models(cmd) => {
                 reject_remote_mode_for_subcommand(
                     root_remote.as_deref(),

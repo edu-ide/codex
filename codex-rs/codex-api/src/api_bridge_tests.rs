@@ -189,16 +189,17 @@ fn map_api_error_preserves_malformed_tool_call_http_500_body() {
     })
     .to_string();
     let err = map_api_error(ApiError::Transport(TransportError::Http {
+        retry_after: None,
         status: http::StatusCode::INTERNAL_SERVER_ERROR,
         url: Some("http://example.com/v1/responses".to_string()),
         headers: None,
         body: Some(body.clone()),
     }));
 
-    let CodexErr::InvalidRequest(message) = err else {
-        panic!("expected CodexErr::InvalidRequest, got {err:?}");
+    let CodexErrorDetails::InvalidRequest(message) = err.details() else {
+        panic!("expected CodexErrorDetails::InvalidRequest, got {err:?}");
     };
-    assert_eq!(message, body);
+    assert_eq!(message, &body);
 }
 
 #[test]

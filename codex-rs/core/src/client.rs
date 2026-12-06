@@ -275,6 +275,7 @@ pub struct ModelClient {
     event_sender: Option<Sender<ProtocolEvent>>,
     http_client_factory: HttpClientFactory,
     restored_history: bool,
+    space_ledger: Option<codex_hooks::space_recommendation::Ledger>,
     request_contributors: Vec<Arc<dyn codex_extension_api::ModelRequestContributor>>,
     executed_tool_calls: Option<ExecutedToolCalls>,
     // Resolved once when the session is created, like other session feature flags.
@@ -309,6 +310,7 @@ pub struct ModelClientSession {
     /// appends, or continuation requests), and must not send it between different turns.
     /// An auth ownership change clears it so the new owner gets fresh routing state.
     turn_state: Arc<OnceLock<String>>,
+    space_recommendation: Option<Arc<crate::space_recommendation::LiveRecommendation>>,
 }
 
 /// Executes HTTP Responses requests without owning a turn's WebSocket state.
@@ -611,6 +613,7 @@ impl ModelClient {
             event_sender: None,
             http_client_factory,
             restored_history: false,
+            space_ledger: None,
             request_contributors,
             executed_tool_calls: None,
             api_key_cyber_access_programs:
@@ -627,6 +630,23 @@ impl ModelClient {
         self.state.reasoning_effort_override_enabled
             && self.state.provider.info().is_openai()
             && model_info.supports_reasoning_effort_updates
+    }
+
+    pub(crate) fn with_space_root(
+        mut self,
+        home: &std::path::Path,
+        parent: Option<ThreadId>,
+        resumed: bool,
+    ) -> Self {
+        self.space_ledger =
+            crate::space_recommendation::root_ledger(home, self.state.thread_id, parent, resumed);
+        self
+    }
+
+    pub(crate) fn record_space_compaction(&self) {
+        if let Some(ledger) = &self.space_ledger {
+            let _ = ledger.observe(None, codex_hooks::space_recommendation::Outcome::Compaction);
+        }
     }
 
     pub(crate) fn with_restored_history(mut self, restored_history: bool) -> Self {
@@ -703,6 +723,7 @@ impl ModelClient {
             client: self.clone(),
             websocket_session,
             turn_state: Arc::new(OnceLock::new()),
+            space_recommendation: None,
         }
     }
 
@@ -1520,6 +1541,16 @@ impl<'a> ResponsesHttpExecutor<'a> {
 }
 
 impl ModelClientSession {
+    pub(crate) fn set_space_recommendation(
+        &mut self,
+        binding: &codex_mcp::McpBinding,
+        prompt: &Prompt,
+    ) {
+        self.space_recommendation = self.client.space_ledger.as_ref().and_then(|ledger| {
+            crate::space_recommendation::LiveRecommendation::discover(ledger, binding, prompt)
+        });
+    }
+
     pub(crate) fn turn_state_with_auth_owner(&self) -> (Option<String>, Option<u64>) {
         let owner = self.client.auth_owner_generation();
         let turn_state = (self.websocket_session.auth_owner_generation == owner)
@@ -1808,6 +1839,7 @@ impl ResponsesHttpExecutor<'_> {
         service_tier: Option<String>,
         responses_metadata: &CodexResponsesMetadata,
         inference_trace: &InferenceTraceContext,
+        space_guard: Option<Arc<dyn codex_api::RequestBodyGuard>>,
     ) -> Result<ResponseStream> {
         let auth_manager = self.client.state.provider.auth_manager();
         let mut auth_recovery = auth_manager
@@ -1835,11 +1867,21 @@ impl ResponsesHttpExecutor<'_> {
                 .client
                 .responses_headers(client_setup.auth.as_ref(), &model_info.slug);
             tracing::Span::current().record("api.path", "/responses");
-            let transport = self.client.build_api_transport(
-                &client_setup.api_provider,
-                "/responses",
-                client_setup.redirect_policy,
-            )?;
+            let transport = if space_guard.is_some() {
+                let client = codex_login::default_client::create_client_for_route_without_replays(
+                    &self.client.http_client_factory,
+                    &client_setup.api_provider.url_for_path("/responses"),
+                    ClientRouteClass::Api,
+                )
+                .map_err(std::io::Error::from)?;
+                ReqwestTransport::from_http_client(client)
+            } else {
+                self.client.build_api_transport(
+                    &client_setup.api_provider,
+                    "/responses",
+                    client_setup.redirect_policy,
+                )?
+            };
             let request_auth_context = AuthRequestTelemetryContext::new(
                 client_setup.auth.as_ref().map(CodexAuth::auth_mode),
                 client_setup.api_auth.as_ref(),
@@ -1923,7 +1965,9 @@ impl ResponsesHttpExecutor<'_> {
                 client_setup.api_auth,
             )
             .with_telemetry(Some(request_telemetry), Some(sse_telemetry));
-            let stream_result = client.stream_request(request, options).await;
+            let stream_result = client
+                .stream_request_guarded(request, options, space_guard.clone())
+                .await;
 
             match stream_result {
                 Ok(stream) => {
@@ -1933,6 +1977,7 @@ impl ResponsesHttpExecutor<'_> {
                         inference_trace_attempt,
                         Arc::clone(&self.client.state.provider),
                         interceptors,
+                        self.client.space_ledger.clone(),
                     );
                     return Ok(stream);
                 }
@@ -2117,6 +2162,10 @@ impl ModelClientSession {
             if let Some(turn_state) = self.turn_state.get() {
                 client_metadata.insert(X_CODEX_TURN_STATE_HEADER.to_string(), turn_state.clone());
             }
+            if self.space_recommendation.is_some() {
+                self.websocket_session.last_request = None;
+                self.websocket_session.last_response_rx = None;
+            }
             let (continuation, mode, reason, previous_item_type, current_item_type) =
                 match self.prepare_websocket_request(&request) {
                     Ok(continuation) => (
@@ -2245,10 +2294,17 @@ impl ModelClientSession {
                 ],
             );
             let stream_result = websocket_connection
-                .stream_request(
+                .stream_request_guarded(
                     ws_request,
                     self.websocket_session.connection_reused(),
                     Some(Arc::clone(&self.turn_state)),
+                    if warmup {
+                        None
+                    } else {
+                        self.space_recommendation
+                            .clone()
+                            .map(|guard| guard as Arc<dyn codex_api::RequestBodyGuard>)
+                    },
                 )
                 .await;
             if let Some(original_item_ids) = original_item_ids {
@@ -2256,7 +2312,11 @@ impl ModelClientSession {
                     item.set_id(original_item_id);
                 }
             }
-            self.websocket_session.last_request = Some(request);
+            self.websocket_session.last_request = if self.space_recommendation.is_some() {
+                None
+            } else {
+                Some(request)
+            };
             self.websocket_session.last_response_from_untraced_warmup = warmup;
             let stream_result = stream_result.map_err(|err| {
                 let response_debug_context = extract_response_debug_context_from_api_error(&err);
@@ -2274,8 +2334,13 @@ impl ModelClientSession {
                 inference_trace_attempt,
                 Arc::clone(&self.client.state.provider),
                 interceptors,
+                self.client.space_ledger.clone(),
             );
-            self.websocket_session.last_response_rx = Some(last_request_rx);
+            self.websocket_session.last_response_rx = if self.space_recommendation.is_some() {
+                None
+            } else {
+                Some(last_request_rx)
+            };
             return Ok(WebsocketStreamOutcome::Stream(stream));
         }
     }
@@ -2440,6 +2505,9 @@ impl ModelClientSession {
                         service_tier,
                         responses_metadata,
                         inference_trace,
+                        self.space_recommendation
+                            .clone()
+                            .map(|guard| guard as Arc<dyn codex_api::RequestBodyGuard>),
                     )
                     .await
             }
@@ -2530,12 +2598,38 @@ fn map_response_stream(
     inference_trace_attempt: InferenceTraceAttempt,
     provider: SharedModelProvider,
     interceptors: Vec<Box<dyn codex_extension_api::ModelResponseInterceptor>>,
+    space_ledger: Option<codex_hooks::space_recommendation::Ledger>,
 ) -> (ResponseStream, oneshot::Receiver<LastResponse>) {
     let upstream_request_id = api_stream.upstream_request_id.take();
     let interrupt = api_stream.interrupt.take();
     let (mut stream, last_response) = map_response_events(
         upstream_request_id,
-        crate::model_request::intercept_stream(Box::pin(api_stream), interceptors),
+        crate::model_request::intercept_stream(
+            Box::pin(api_stream.map(move |event| {
+                if let Some(ledger) = &space_ledger {
+                    match &event {
+                        Ok(ResponseEvent::Completed {
+                            token_usage: Some(usage),
+                            ..
+                        }) => {
+                            let _ = ledger.observe_usage(
+                                usage.input_tokens.max(0) as u64,
+                                usage.output_tokens.max(0) as u64,
+                                usage.cached_input_tokens.max(0) as u64,
+                                usage.cache_write_input_tokens.max(0) as u64,
+                            );
+                        }
+                        Err(_) => {
+                            let _ = ledger
+                                .observe(None, codex_hooks::space_recommendation::Outcome::Failed);
+                        }
+                        _ => {}
+                    }
+                }
+                event
+            })),
+            interceptors,
+        ),
         session_telemetry,
         inference_trace_attempt,
         provider,

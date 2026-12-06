@@ -905,6 +905,7 @@ mod tests {
                 output_tokens: 10,
                 reasoning_output_tokens: 5,
                 total_tokens: 110,
+                cost_usd: 0.0,
                 codex_rollout_budget_units: serde_json::Number::from_f64(2.5),
             }
         );
@@ -1574,7 +1575,7 @@ mod tests {
             .expect("expected ok event");
         match event {
             ResponseEvent::ServerModel(model) => {
-                assert_eq!(model, CYBER_RESTRICTED_MODEL_FOR_TESTS);
+                assert_eq!(model.model, CYBER_RESTRICTED_MODEL_FOR_TESTS);
             }
             other => panic!("expected server model event, got {other:?}"),
         }
@@ -1674,7 +1675,7 @@ mod tests {
         assert_eq!(events.len(), 3);
         assert_matches!(
             &events[0],
-            ResponseEvent::ServerModel(model) if model == CYBER_RESTRICTED_MODEL_FOR_TESTS
+            ResponseEvent::ServerModel(model) if model.model == CYBER_RESTRICTED_MODEL_FOR_TESTS
         );
         assert_matches!(
             &events[1],

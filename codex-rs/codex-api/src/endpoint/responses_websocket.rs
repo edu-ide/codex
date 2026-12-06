@@ -1,3 +1,4 @@
+use crate::RequestBodyGuard;
 use crate::auth::SharedAuthProvider;
 use crate::common::ResponseEvent;
 use crate::common::ResponseInterrupt;
@@ -59,6 +60,7 @@ struct WsStream {
 enum WsCommand {
     Send {
         message: Message,
+        guard: Option<Arc<dyn RequestBodyGuard>>,
         tx_result: oneshot::Sender<Result<(), WsError>>,
     },
 }
@@ -77,7 +79,19 @@ impl WsStream {
                             break;
                         };
                         match command {
-                            WsCommand::Send { message, tx_result } => {
+                            WsCommand::Send { mut message, guard, tx_result } => {
+                                // A cancelled queue entry must never reserve or transmit context.
+                                if tx_result.is_closed() { continue; }
+                                let mut addition = match &message {
+                                    Message::Text(text) => guard.as_ref().and_then(|guard| guard.prepare(text.as_bytes())),
+                                    _ => None,
+                                };
+                                if let Some(addition) = &mut addition
+                                    && addition.permit.commit()
+                                    && let Ok(text) = std::str::from_utf8(addition.body.as_bytes())
+                                {
+                                    message = Message::Text(text.to_owned().into());
+                                }
                                 let result = inner.send(message).await;
                                 let should_break = result.is_err();
                                 let _ = tx_result.send(result);
@@ -144,9 +158,17 @@ impl WsStream {
         Err(WsError::ConnectionClosed)
     }
 
-    async fn send(&mut self, message: Message) -> Result<(), WsError> {
-        self.request(|tx_result| WsCommand::Send { message, tx_result })
-            .await
+    async fn send_guarded(
+        &mut self,
+        message: Message,
+        guard: Option<Arc<dyn RequestBodyGuard>>,
+    ) -> Result<(), WsError> {
+        self.request(|tx_result| WsCommand::Send {
+            message,
+            guard,
+            tx_result,
+        })
+        .await
     }
 
     async fn next(&mut self) -> Option<Result<Message, WsError>> {
@@ -245,6 +267,17 @@ impl ResponsesWebsocketConnection {
         request: ResponsesWsRequest<'_>,
         connection_reused: bool,
         turn_state: Option<Arc<OnceLock<String>>>,
+    ) -> Result<ResponseStream, ApiError> {
+        self.stream_request_guarded(request, connection_reused, turn_state, None)
+            .await
+    }
+
+    pub async fn stream_request_guarded(
+        &self,
+        request: ResponsesWsRequest<'_>,
+        connection_reused: bool,
+        turn_state: Option<Arc<OnceLock<String>>>,
+        request_guard: Option<Arc<dyn RequestBodyGuard>>,
     ) -> Result<ResponseStream, ApiError> {
         let (tx_event, rx_event) =
             mpsc::channel::<std::result::Result<ResponseEvent, ApiError>>(1600);
@@ -346,6 +379,7 @@ impl ResponsesWebsocketConnection {
                             ws_stream,
                             tx_event.clone(),
                             request_text,
+                            request_guard,
                             idle_timeout,
                             telemetry,
                             turn_state.as_deref(),
@@ -713,6 +747,7 @@ async fn run_websocket_response_stream(
     ws_stream: &mut WsStream,
     tx_event: mpsc::Sender<std::result::Result<ResponseEvent, ApiError>>,
     request_text: String,
+    guard: Option<Arc<dyn RequestBodyGuard>>,
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn WebsocketTelemetry>>,
     turn_state: Option<&OnceLock<String>>,
@@ -732,6 +767,7 @@ async fn run_websocket_response_stream(
     send_websocket_request(
         ws_stream,
         request_text,
+        guard,
         idle_timeout,
         telemetry.as_ref(),
         timing_log_context.connection_reused,
@@ -758,6 +794,7 @@ async fn run_websocket_response_stream(
                         "response_id": response_id,
                         "mode": "discard_partial_items",
                     }).to_string(),
+                    None,
                     idle_timeout,
                     /*telemetry*/ None,
                     timing_log_context.connection_reused,
@@ -1005,6 +1042,7 @@ fn safety_buffering_for_event(
 async fn send_websocket_request(
     ws_stream: &mut WsStream,
     request_text: String,
+    guard: Option<Arc<dyn RequestBodyGuard>>,
     idle_timeout: Duration,
     telemetry: Option<&Arc<dyn WebsocketTelemetry>>,
     connection_reused: bool,
@@ -1012,7 +1050,7 @@ async fn send_websocket_request(
     let request_start = Instant::now();
     let result = tokio::time::timeout(
         idle_timeout,
-        ws_stream.send(Message::Text(request_text.into())),
+        ws_stream.send_guarded(Message::Text(request_text.into()), guard),
     )
     .await
     .map_err(|_| ApiError::Stream("idle timeout sending websocket request".into()))
@@ -1424,3 +1462,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "websocket_request_guard_tests.rs"]
+mod request_guard_tests;

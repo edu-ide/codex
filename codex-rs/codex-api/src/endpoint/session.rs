@@ -1,3 +1,4 @@
+use crate::RequestBodyGuard;
 use crate::auth::SharedAuthProvider;
 use crate::error::ApiError;
 use crate::provider::Provider;
@@ -130,10 +131,33 @@ impl<T: HttpTransport> EndpointSession<T> {
     where
         C: Fn(&mut Request),
     {
+        self.stream_encoded_json_guarded(method, path, extra_headers, body, configure, None)
+            .await
+    }
+
+    pub(crate) async fn stream_encoded_json_guarded<C>(
+        &self,
+        method: Method,
+        path: &str,
+        extra_headers: HeaderMap,
+        body: Option<EncodedJsonBody>,
+        configure: C,
+        guard: Option<Arc<dyn RequestBodyGuard>>,
+    ) -> Result<StreamResponse, ApiError>
+    where
+        C: Fn(&mut Request),
+    {
+        let baseline_body = body.clone();
         let body = body.map(RequestBody::EncodedJson);
         let mut request = self.make_request(&method, path, &extra_headers, body.as_ref());
         configure(&mut request);
-        let request = request.into_prepared().map_err(TransportError::Build)?;
+        // Unguarded requests keep the existing encode-once retry behavior.
+        let request = if guard.is_none() {
+            request.into_prepared().map_err(TransportError::Build)?
+        } else {
+            request
+        };
+        // Guarded bodies must be selected before compression and signing, on every retry.
         let make_request = || request.clone();
 
         let stream = run_with_request_telemetry(
@@ -143,8 +167,32 @@ impl<T: HttpTransport> EndpointSession<T> {
             |req| {
                 let auth = self.auth.clone();
                 let transport = &self.transport;
+                let guard = guard.clone();
+                let baseline_body = baseline_body.clone();
                 async move {
-                    let req = auth.apply_auth(req).await.map_err(TransportError::from)?;
+                    let baseline = req.clone();
+                    let mut addition = guard.as_ref().and_then(|guard| {
+                        baseline_body
+                            .as_ref()
+                            .and_then(|body| guard.prepare(body.as_bytes()))
+                    });
+                    let mut req = req;
+                    if let Some(addition) = &addition {
+                        req.body = Some(RequestBody::EncodedJson(addition.body.clone()));
+                    }
+                    let req = req.into_prepared().map_err(TransportError::Build)?;
+                    let mut req = auth.apply_auth(req).await.map_err(TransportError::from)?;
+                    if addition
+                        .as_mut()
+                        .is_some_and(|addition| !addition.permit.commit())
+                    {
+                        // A ledger failure must not fail the user's baseline request.
+                        drop(addition.take());
+                        req = auth
+                            .apply_auth(baseline.into_prepared().map_err(TransportError::Build)?)
+                            .await
+                            .map_err(TransportError::from)?;
+                    }
                     transport.stream(req).await
                 }
             },
@@ -154,3 +202,7 @@ impl<T: HttpTransport> EndpointSession<T> {
         Ok(stream)
     }
 }
+
+#[cfg(test)]
+#[path = "session_request_guard_tests.rs"]
+mod request_guard_tests;

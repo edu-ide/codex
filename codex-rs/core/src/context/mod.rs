@@ -47,6 +47,8 @@ mod realtime_start_instructions;
 mod realtime_start_with_instructions;
 mod recommended_plugins_instructions;
 mod rollout_budget;
+mod space_recommendation;
+pub(crate) use space_recommendation::SpaceRecommendation;
 mod subagent_notification;
 mod token_budget_context;
 mod turn_aborted;

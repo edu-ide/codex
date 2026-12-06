@@ -268,6 +268,23 @@ pub fn create_client_for_route(
     create_client_for_route_with_builder(http_client_factory, request_url, route_class, builder)
 }
 
+/// Builds a route-aware client whose body delivery attempts are controlled by the caller.
+/// Redirects and implicit transport retries cannot replay a guarded context body.
+pub fn create_client_for_route_without_replays(
+    http_client_factory: &HttpClientFactory,
+    request_url: &str,
+    route_class: ClientRouteClass,
+) -> Result<HttpClient, BuildRouteAwareHttpClientError> {
+    create_client_for_route_with_builder(
+        http_client_factory,
+        request_url,
+        route_class,
+        default_http_client_builder()
+            .without_redirects()
+            .without_automatic_retries(),
+    )
+}
+
 fn create_client_for_route_with_builder(
     http_client_factory: &HttpClientFactory,
     request_url: &str,

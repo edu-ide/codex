@@ -1,3 +1,4 @@
+use crate::RequestBodyGuard;
 use crate::auth::SharedAuthProvider;
 use crate::common::ResponseStream;
 use crate::common::ResponsesApiRequest;
@@ -72,6 +73,15 @@ impl<T: HttpTransport> ResponsesClient<T> {
         request: ResponsesApiRequest,
         options: ResponsesOptions,
     ) -> Result<ResponseStream, ApiError> {
+        self.stream_request_guarded(request, options, None).await
+    }
+
+    pub async fn stream_request_guarded(
+        &self,
+        request: ResponsesApiRequest,
+        options: ResponsesOptions,
+        guard: Option<Arc<dyn RequestBodyGuard>>,
+    ) -> Result<ResponseStream, ApiError> {
         let ResponsesOptions {
             session_id,
             thread_id,
@@ -92,7 +102,7 @@ impl<T: HttpTransport> ResponsesClient<T> {
             insert_header(&mut headers, "x-openai-subagent", &subagent);
         }
 
-        self.stream_encoded(body, headers, compression, turn_state)
+        self.stream_encoded_guarded(body, headers, compression, turn_state, guard)
             .await
     }
 
@@ -127,6 +137,18 @@ impl<T: HttpTransport> ResponsesClient<T> {
         compression: Compression,
         turn_state: Option<Arc<OnceLock<String>>>,
     ) -> Result<ResponseStream, ApiError> {
+        self.stream_encoded_guarded(body, extra_headers, compression, turn_state, None)
+            .await
+    }
+
+    async fn stream_encoded_guarded(
+        &self,
+        body: EncodedJsonBody,
+        extra_headers: HeaderMap,
+        compression: Compression,
+        turn_state: Option<Arc<OnceLock<String>>>,
+        guard: Option<Arc<dyn RequestBodyGuard>>,
+    ) -> Result<ResponseStream, ApiError> {
         let request_compression = match compression {
             Compression::None => RequestCompression::None,
             Compression::Zstd => RequestCompression::Zstd,
@@ -134,7 +156,7 @@ impl<T: HttpTransport> ResponsesClient<T> {
 
         let stream_response = self
             .session
-            .stream_encoded_json_with(
+            .stream_encoded_json_guarded(
                 Method::POST,
                 "/responses",
                 extra_headers,
@@ -146,6 +168,7 @@ impl<T: HttpTransport> ResponsesClient<T> {
                     );
                     req.compression = request_compression;
                 },
+                guard,
             )
             .await?;
 

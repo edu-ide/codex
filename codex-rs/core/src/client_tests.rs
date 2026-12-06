@@ -2217,6 +2217,7 @@ async fn intercepted_output_reaches_trace_and_websocket_bookkeeping() -> anyhow:
         attempt,
         test_model_provider(),
         vec![Box::new(ReplaceOutput)],
+        /*space_ledger*/ None,
     );
     let mut delivered = Vec::new();
     while let Some(event) = stream.next().await {

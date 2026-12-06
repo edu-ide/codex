@@ -192,6 +192,8 @@ mod rollout;
 mod rollout_budget;
 pub(crate) mod safety;
 mod session_rollout_init_error;
+pub mod space_recommendation;
+pub use space_recommendation::space_recommendation_status;
 pub mod shell;
 pub(crate) mod shell_snapshot;
 pub mod spawn;
